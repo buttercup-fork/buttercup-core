@@ -3,7 +3,9 @@
  * Hosts are compared label by label, never as string suffixes. Today's subdomain
  * behaviour (in both directions) and the port are unchanged. Scheme (B-621): a page
  * must be http or https (or carry no scheme); an entry saved as https is offered only
- * on https pages. The public suffix boundary is not checked yet (B-621, after 8.0.0).
+ * on https pages, and so is an entry saved without a scheme (C-114), unless its host
+ * is on this computer (localhost, 127.x.x.x, [::1]). The public suffix boundary is not
+ * checked yet (B-621, after 8.0.0).
  * Shared by the Node spec (test/integration/search/urlMatching.spec.js) and the
  * browser spec (test/web/urlMatching.spec.js): Node and browsers parse URLs
  * differently, so the same table runs in both.
@@ -20,7 +22,8 @@ export const URL_MATCHING_CASES = [
     // IP addresses and localhost match exactly
     ["1.2.3.4", "http://11.2.3.4/", false],
     ["11.2.3.4", "http://1.2.3.4/", false],
-    ["1.2.3.4", "http://1.2.3.4/login", true],
+    ["1.2.3.4", "https://1.2.3.4/login", true],
+    ["http://1.2.3.4", "http://1.2.3.4/login", true],
     ["localhost", "http://foo.localhost/", false],
     ["foo.localhost", "http://localhost/", false],
     ["localhost", "http://localhost:3000/", false],
@@ -96,13 +99,29 @@ export const URL_MATCHING_CASES = [
     ["http://bank.example/", "ftp://bank.example/", false],
     ["https://bank.example/login", "https://bank.example/", true],
     ["https://bank.example/", "HTTPS://bank.example/", true],
-    ["bank.example", "http://bank.example/", true],
     ["bank.example", "https://bank.example/", true],
     ["http://router.lan/", "http://router.lan/", true],
     ["http://router.lan/", "https://router.lan/", true],
     ["ftp://files.example/", "https://files.example/", true],
     ["https://bank.example/", "bank.example", false],
-    ["bank.example", "bank.example", true],
+    ["bank.example", "bank.example", false],
+    // An entry saved without a scheme is read as https (C-114): not offered on an http
+    // page, wherever the host is, unless the host is on this computer
+    ["bank.example", "http://bank.example/", false],
+    ["Bank.Example/login", "http://bank.example/login", false],
+    ["bank.example", "http://www.bank.example/", false],
+    ["user@bank.example", "http://bank.example/", false],
+    ["router.lan", "http://router.lan/", false],
+    ["192.168.1.1", "http://192.168.1.1/", false],
+    ["localhost.evil.example", "http://localhost.evil.example/", false],
+    ["127.0.0.1.evil.example", "http://127.0.0.1.evil.example/", false],
+    ["http://bank.example/", "http://bank.example/", true],
+    ["localhost", "http://localhost/", true],
+    ["LOCALHOST/app", "http://localhost/app", true],
+    ["127.0.0.1", "http://127.0.0.1/", true],
+    ["127.0.0.1:8080/x", "http://127.0.0.1:8080/", true],
+    ["[::1]:3000", "http://[::1]:3000/", true],
+    ["localhost", "localhost", true],
     // Scheme spellings: read the same way as the host is read
     ["https:1.2.3.4", "http://1.2.3.4/", false],
     ["https:1.2.3.4", "https://1.2.3.4/", true],

@@ -119,14 +119,24 @@ export function extractScheme(str: string): string {
     return match ? match[1].toLowerCase() : "";
 }
 
+// Hosts where plain http stays on this computer (as WebDAV's endpoint check)
+const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/;
+
 /**
  * Whether an entry URL may be offered on a page with this scheme (B-621): only
  * http and https pages (or a page given without a scheme) are offered anything, and
  * an entry saved as https only on an https page, so a plain-http page for the same
- * host cannot receive it. Entries without a scheme or with http keep matching both.
+ * host cannot receive it. An entry saved without a scheme ("bank.com", as people
+ * type it) is read as https too (C-114), except for a host on this computer, where
+ * plain http can't be intercepted on the network. Entries saved with http (or
+ * another scheme) keep matching both.
  */
 function schemeAllowed(entryURL: string, pageScheme: string): boolean {
-    return extractScheme(entryURL) !== "https" || pageScheme === "https";
+    if (pageScheme === "https") return true;
+    const entryScheme = extractScheme(entryURL);
+    if (entryScheme) return entryScheme !== "https";
+    const host = parseHost(extractDomain(entryURL));
+    return !!host && LOOPBACK_HOST.test(host.labels.join("."));
 }
 
 export class BaseSearch<T extends Vault | VaultFacade = Vault | VaultFacade> {

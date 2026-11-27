@@ -4,6 +4,7 @@
 
  * **Security**:
    * On NodeJS the `webdav` client now always uses NodeJS' built-in `fetch`, set through webdav's own patcher when `init()` runs. Installed from npm, `webdav` gets upstream's `@buttercup/fetch` 0.2.1 (`node-fetch`), because a library's `overrides` do not reach the projects that install it, and an `npm-shrinkwrap.json` does not change that. `node-fetch` keeps the WebDAV sign-in when a server redirects to another port of the same host, so the password could be sent to another service on that host; NodeJS' `fetch` drops it on a redirect to any other origin. Desktop was not affected (its overrides give `webdav` the fork's fetch, which is NodeJS' `fetch`), and neither were browsers or React Native (web build). An app that wants its own fetch for `webdav` patches it after `init()`
+   * URL matching (`searchByURL`, used for autofill) now reads an entry URL saved without a scheme (`example.com`, as people usually type it) as https, so it is no longer offered on a plain-http page for that host. 8.0.0 kept https entries off http pages but let scheme-less entries match both, and since 8.1.0 gave Logins a URL field, most typed URLs have no scheme. A host on this computer (`localhost`, `127.x.x.x`, `[::1]`) is the exception: plain http there can't be intercepted on the network. **Changed behaviour:** a site that only works over plain http needs its entry URL written with `http://` to be offered there
 
 ## v8.1.1 (CodeKunde fork, 2026-11-27)
 
