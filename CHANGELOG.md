@@ -1,5 +1,10 @@
 # Core library changelog
 
+## Unreleased (CodeKunde fork)
+
+ * **Security**:
+   * On NodeJS the `webdav` client now always uses NodeJS' built-in `fetch`, set through webdav's own patcher when `init()` runs. Installed from npm, `webdav` gets upstream's `@buttercup/fetch` 0.2.1 (`node-fetch`), because a library's `overrides` do not reach the projects that install it, and an `npm-shrinkwrap.json` does not change that. `node-fetch` keeps the WebDAV sign-in when a server redirects to another port of the same host, so the password could be sent to another service on that host; NodeJS' `fetch` drops it on a redirect to any other origin. Desktop was not affected (its overrides give `webdav` the fork's fetch, which is NodeJS' `fetch`), and neither were browsers or React Native (web build). An app that wants its own fetch for `webdav` patches it after `init()`
+
 ## v8.1.1 (CodeKunde fork, 2026-11-27)
 
  * **Changed**:
