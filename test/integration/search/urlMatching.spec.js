@@ -57,7 +57,11 @@ describe("VaultEntrySearch URL matching: schemeless host:port and entries with s
         [{ url: "localhost:3000" }, "http://localhost:3000/", true],
         [{ url: "192.168.1.1:8080" }, "https://192.168.1.1:8080/", true],
         [{ url: "https://bank.example:8443/" }, "bank.example:8443", false],
-        // Each URL of an entry is checked on its own: an http or schemeless one still matches
+        // Without a scheme an entry is read as https (C-114), unless it is on this computer
+        [{ url: "bank.example:8080" }, "http://bank.example:8080/", false],
+        [{ url: "bank.example:8080" }, "https://bank.example:8080/", true],
+        [{ url: "localhost:8080/app" }, "http://localhost:8080/app", true],
+        // Each URL of an entry is checked on its own: an http one still matches
         [
             { url: "https://bank.example/", loginURL: "https://bank.example/login" },
             "http://bank.example/",
@@ -67,6 +71,11 @@ describe("VaultEntrySearch URL matching: schemeless host:port and entries with s
             { url: "https://bank.example/", loginURL: "http://bank.example/login" },
             "http://bank.example/",
             true
+        ],
+        [
+            { url: "https://bank.example/", loginURL: "bank.example/login" },
+            "http://bank.example/",
+            false
         ]
     ];
     for (const [properties, pageURL, shouldMatch] of cases) {
