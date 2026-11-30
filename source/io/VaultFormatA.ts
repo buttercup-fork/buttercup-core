@@ -62,6 +62,7 @@ import {
     VaultID,
     EntryPropertyType
 } from "../types.js";
+import { getMergedKeyAttributes } from "../tools/attachmentsKeys.js";
 import { assertValidPropertyName, hasOwn } from "../tools/object.js";
 
 const COMMANDS: { [command: string]: Function } = {
@@ -97,6 +98,22 @@ function emptyVault(): FormatAVault {
         id: null as unknown as VaultID,
         groups: []
     };
+}
+
+/**
+ * Get the vault attributes that a history ends with. Only the commands that
+ * set or delete them are run (also a share's, which have its ID in front), so
+ * this is quick for large vaults too.
+ */
+function getVaultAttributesFromHistory(history: History): PropertyKeyValueObject {
+    const format = new VaultFormatA();
+    const commands = history.filter((command) =>
+        /^[sd]aa\s/i.test(command.replace(SHARE_COMMAND_EXP, ""))
+    );
+    if (commands.length > 0) {
+        format.execute(commands);
+    }
+    return format.getVaultAttributes();
 }
 
 export class VaultFormatA extends VaultFormat {
@@ -197,6 +214,16 @@ export class VaultFormatA extends VaultFormat {
         newVault.format.erase();
         // merge all history and execute on new vault
         newVault.format.execute(inlineHistory);
+        // Replaying the incoming commands last may have changed the attachments key (B-755)
+        const keyAttributes = getMergedKeyAttributes(
+            getVaultAttributesFromHistory(base),
+            getVaultAttributesFromHistory(incoming),
+            newVault.format.getVaultAttributes(),
+            newVault.format.getVaultID()
+        );
+        Object.keys(keyAttributes).forEach((name) => {
+            newVault.format.setVaultAttribute(name, keyAttributes[name]);
+        });
         newVault.format.dirty = false;
         return newVault;
     }

@@ -22,6 +22,7 @@ import {
     nextUpdateTimestamp,
     valueToHistoryItem
 } from "./formatB/history.js";
+import { getMergedKeyAttributes } from "../tools/attachmentsKeys.js";
 import { getDateString } from "../tools/date.js";
 import { assertValidPropertyName, hasOwn } from "../tools/object.js";
 import {
@@ -140,6 +141,16 @@ export class VaultFormatB extends VaultFormat {
         const merged = mergeRawVaults(baseRaw, incomingRaw);
         const vault = new Vault();
         vault._format = new VaultFormatB(merged);
+        // Newest wins for other attributes, but not for the attachments key (B-755)
+        const keyAttributes = getMergedKeyAttributes(
+            valuesObjectToKeyValueObject(baseRaw.a),
+            valuesObjectToKeyValueObject(incomingRaw.a),
+            vault.format.getVaultAttributes(),
+            vault.format.getVaultID()
+        );
+        Object.keys(keyAttributes).forEach((name) => {
+            vault.format.setVaultAttribute(name, keyAttributes[name]);
+        });
         return vault;
     }
 

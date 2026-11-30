@@ -1,3 +1,4 @@
+import { ATTACHMENTS_KEY_ATTRIBUTE } from "../tools/attachmentsKeys.js";
 import { EventEmitter } from "eventemitter3";
 import { getDefaultFormat } from "../io/formatRouter.js";
 import { findGroupsByTitle } from "../search/groups.js";
@@ -40,7 +41,7 @@ function getGroupTitle(title: string | undefined, fallback: string): string {
  */
 export class Vault extends EventEmitter {
     static Attribute = Object.freeze({
-        AttachmentsKey: "BC_ATTACHMENTS_KEY"
+        AttachmentsKey: ATTACHMENTS_KEY_ATTRIBUTE
     });
 
     /**

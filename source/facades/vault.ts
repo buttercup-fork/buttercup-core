@@ -12,6 +12,7 @@ import {
     PropertyKeyValueObject,
     VaultFacade
 } from "../types.js";
+import { isAttachmentsKeyAttribute } from "../tools/attachmentsKeys.js";
 import { hasOwn } from "../tools/object.js";
 
 export interface ConsumeVaultFacadeOptions {
@@ -282,16 +283,20 @@ export function consumeVaultFacade(
     if (!mergeMode) {
         // Remove missing. Not when merging: the incoming vault (an import) has none
         // of this vault's attributes, and deleting the attachments key would leave
-        // every existing attachment undecryptable (B-672)
+        // every existing attachment undecryptable (B-672). Attachments keys are never
+        // removed: the facade may be from before the key was made (B-755)
         Object.keys(currentAttributes)
-            .filter((attr) => !hasOwn(attributes, attr))
+            .filter((attr) => !hasOwn(attributes, attr) && !isAttachmentsKeyAttribute(attr))
             .forEach((attr) => {
                 vault.deleteAttribute(attr);
             });
     }
     Object.keys(attributes).forEach((attr) => {
-        // Skip this attribute if it's the attachments key
-        if (attr === Vault.Attribute.AttachmentsKey && mergeMode) return;
+        // Attachments keys are never imported from another vault, and never
+        // replaced by the one in an older facade
+        if (isAttachmentsKeyAttribute(attr) && (mergeMode || hasOwn(currentAttributes, attr))) {
+            return;
+        }
         if (!currentAttributes[attr] || currentAttributes[attr] !== attributes[attr]) {
             // Different value
             vault.setAttribute(attr, attributes[attr]);
