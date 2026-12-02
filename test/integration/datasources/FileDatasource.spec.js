@@ -6,6 +6,20 @@ import { v4 as uuid } from "uuid";
 import { dir } from "tmp";
 import { Credentials, FileDatasource, Vault } from "../../../dist/node/index.js";
 
+/**
+ * Create a symbolic link, if this system lets the test do so (Windows only
+ * allows it with developer mode or admin rights)
+ */
+function createLink(target, linkPath) {
+    try {
+        fs.symlinkSync(target, linkPath, "file");
+        return true;
+    } catch (err) {
+        if (err.code === "EPERM") return false;
+        throw err;
+    }
+}
+
 describe("FileDatasource", function () {
     beforeEach(function (done) {
         this.vault = Vault.createWithDefaults();
@@ -140,6 +154,47 @@ describe("FileDatasource", function () {
             fs.chmodSync(this.fds.path, 0o600);
             await save(this.fds, this.vault);
             expect(fs.statSync(this.fds.path).mode & 0o777).to.equal(0o600);
+        });
+
+        it("doesn't follow a link at the temporary file name earlier versions used (B-752)", async function () {
+            await save(this.fds, this.vault);
+            const other = join(this.fds.baseDir, "other.txt");
+            fs.writeFileSync(other, "other");
+            const now = Date.now();
+            // Earlier versions named it from the process ID and the time
+            const planted = join(this.fds.baseDir, `.vault.bcup.${process.pid}-${now}.tmp`);
+            if (!createLink(other, planted)) this.skip();
+            sinon.stub(Date, "now").returns(now);
+            try {
+                await save(this.fds, this.vault);
+            } finally {
+                sinon.restore();
+            }
+            expect(fs.readFileSync(other, "utf8")).to.equal("other");
+            expect(fs.lstatSync(this.fds.path).isSymbolicLink()).to.be.false;
+            await this.fds.load(Credentials.fromPassword("test"));
+        });
+
+        it("never opens a file or link that is already at the temporary file's path (B-752)", async function () {
+            await save(this.fds, this.vault);
+            const other = join(this.fds.baseDir, "other.txt");
+            fs.writeFileSync(other, "other");
+            const planted = join(this.fds.baseDir, ".vault.bcup.taken.tmp");
+            if (!createLink(other, planted)) this.skip();
+            const tempFilePath = this.fds._tempFilePath.bind(this.fds);
+            const stub = sinon.stub(this.fds, "_tempFilePath");
+            stub.callsFake(tempFilePath);
+            stub.onFirstCall().returns(planted);
+            try {
+                await save(this.fds, this.vault);
+            } finally {
+                sinon.restore();
+            }
+            expect(stub.callCount).to.equal(2);
+            expect(fs.readFileSync(other, "utf8")).to.equal("other");
+            expect(fs.lstatSync(planted).isSymbolicLink()).to.be.true;
+            expect(fs.lstatSync(this.fds.path).isSymbolicLink()).to.be.false;
+            await this.fds.load(Credentials.fromPassword("test"));
         });
     });
 
