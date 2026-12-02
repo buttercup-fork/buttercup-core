@@ -123,8 +123,12 @@ describe("vault encryption (known answers)", function () {
 
     describe("new encryption", function () {
         before(function () {
-            // test/index.js leaves the default; make sure no earlier spec changed it
+            // The default, not the few rounds test/index.js sets for the other specs
             getSharedAppEnv().getProperty("crypto/v1/setDerivationRounds")(null);
+        });
+
+        after(function () {
+            getSharedAppEnv().getProperty("crypto/v1/setDerivationRounds")(TEST_DERIVATION_ROUNDS);
         });
 
         it("writes AES-GCM with the current number of rounds", async function () {

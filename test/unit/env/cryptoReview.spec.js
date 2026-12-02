@@ -21,7 +21,7 @@ describe("appEnv crypto review findings", function () {
     });
 
     afterEach(function () {
-        setDerivationRounds(null);
+        setDerivationRounds(TEST_DERIVATION_ROUNDS);
     });
 
     describe("F1: large text", function () {

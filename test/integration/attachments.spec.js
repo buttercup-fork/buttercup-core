@@ -150,8 +150,11 @@ describe("AttachmentManager", function () {
                             // GCM's auth tag (16 bytes) is smaller than CBC's
                             // HMAC-SHA256 (32 bytes), so the packed blob is
                             // correspondingly smaller than under CBC. The header's
-                            // salt is 24 characters (12 before 8.0.0, B-605).
-                            sizeEncrypted: 440153,
+                            // salt is 24 characters (12 before 8.0.0, B-605). The
+                            // header also holds the rounds: 10 in the specs (test/index.js),
+                            // so 4 bytes fewer than at the default 600,000 (as in
+                            // test/web/attachments.spec.js).
+                            sizeEncrypted: 440149,
                             created: nowDate.toUTCString(),
                             updated: nowDate.toUTCString()
                         });
@@ -373,7 +376,7 @@ describe("AttachmentManager", function () {
                                 );
                             } catch (err) {
                                 expect(err).to.match(/Not enough space/i);
-                                expect(err).to.match(/needed = 440153 B/i);
+                                expect(err).to.match(/needed = 440149 B/i);
                                 expect(err).to.match(/available = 1000 B/i);
                             }
                             expect(getAvailableStorage.callCount).to.equal(1);
