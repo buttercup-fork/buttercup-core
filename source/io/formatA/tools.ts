@@ -78,6 +78,7 @@ export const COMMAND_MANIFEST: FormatACommandManifestCommands = {
 };
 const PLACEHOLDER_ESCAPED = "__ESCAPED_QUOTE__";
 const PLACEHOLDER_QUOTED = "__QUOTEDSTR__";
+const PLACEHOLDER_ESCAPED_ALL = new RegExp(PLACEHOLDER_ESCAPED, "g");
 
 export class InigoCommand {
     static Command = COMMAND_MANIFEST;
@@ -128,26 +129,23 @@ export class InigoCommand {
  * @returns The separated parts
  */
 export function extractCommandComponents(cmd: string): Array<string> {
-    const patt = /("[^"]*")/;
     const matches: Array<string> = [];
-    let match: RegExpExecArray | null;
-    let command = cmd.replace(/\\\"/g, PLACEHOLDER_ESCAPED);
-    // Replace complex command segments
-    while ((match = patt.exec(command))) {
-        const [matched] = match;
-        command =
-            command.substr(0, match.index) +
-            PLACEHOLDER_QUOTED +
-            command.substr(match.index + matched.length);
+    // Replace complex command segments in one pass. This searched the line
+    // from the start again for each quoted segment and rebuilt it each time,
+    // so a line with many of them took seconds to minutes (B-753)
+    const command = cmd.replace(/\\\"/g, PLACEHOLDER_ESCAPED).replace(/"[^"]*"/g, (matched) => {
         matches.push(matched.substring(1, matched.length - 1));
-    }
+        return PLACEHOLDER_QUOTED;
+    });
+    let nextMatch = 0;
     // Split command, map back to original values
     return command.split(" ").map((part) => {
         let item = part.trim();
         if (item === PLACEHOLDER_QUOTED) {
-            item = matches.shift()!;
+            item = matches[nextMatch];
+            nextMatch += 1;
         }
-        item = item.replace(new RegExp(PLACEHOLDER_ESCAPED, "g"), '"');
+        item = item.replace(PLACEHOLDER_ESCAPED_ALL, '"');
         return item;
     });
 }
