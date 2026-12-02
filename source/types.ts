@@ -193,6 +193,12 @@ export enum EntryPropertyValueType {
     Note = "note",
     OTP = "otp",
     Password = "password",
+    /**
+     * A hidden multi-line value, eg. an SSH private key: shown only on
+     * request, with its line breaks kept (B-734). Versions before 8.2.0
+     * read it as `Text` on a custom field
+     */
+    SecretNote = "secret_note",
     Text = "text"
 }
 
