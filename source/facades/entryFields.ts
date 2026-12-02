@@ -132,8 +132,9 @@ function createSSHKeyFields(entry: Entry | null): Array<EntryFacadeField> {
     return [
         ...createBaseFields(entry),
         createFieldDescriptor(entry, "Public key", EntryPropertyType.Property, "publicKey"),
+        // Hidden until asked for, like a password (B-734); was a plain Note
         createFieldDescriptor(entry, "Private key", EntryPropertyType.Property, "privateKey", {
-            valueType: EntryPropertyValueType.Note
+            valueType: EntryPropertyValueType.SecretNote
         })
     ];
 }

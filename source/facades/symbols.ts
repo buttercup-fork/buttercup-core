@@ -71,6 +71,10 @@ export const FIELD_VALUE_TYPES: EntryPropertyTypeIndex = {
         title: "Password (secret)",
         slug: EntryPropertyValueType.Password
     },
+    [EntryPropertyValueType.SecretNote]: {
+        title: "Secret note (hidden, multi-line)",
+        slug: EntryPropertyValueType.SecretNote
+    },
     [EntryPropertyValueType.Text]: {
         title: "Text (default)",
         slug: EntryPropertyValueType.Text

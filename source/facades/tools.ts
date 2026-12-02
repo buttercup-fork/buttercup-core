@@ -17,6 +17,7 @@ const VALID_VALUE_TYPES = [
     EntryPropertyValueType.Note,
     EntryPropertyValueType.OTP,
     EntryPropertyValueType.Password,
+    EntryPropertyValueType.SecretNote,
     EntryPropertyValueType.Text
 ];
 
