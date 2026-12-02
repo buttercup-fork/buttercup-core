@@ -1,9 +1,36 @@
 import { generateUUID } from "../tools/uuid.js";
-import { credentialsAllowsPurpose, getCredentials, setCredentials } from "./memory/credentials.js";
+import {
+    credentialsAllowsPurpose,
+    getCredentials,
+    removeCredentials,
+    setCredentials
+} from "./memory/credentials.js";
 import { getSharedAppEnv } from "../env/appEnv.js";
-import { getMasterPassword, setMasterPassword } from "./memory/password.js";
+import { getMasterPassword, removeMasterPassword, setMasterPassword } from "./memory/password.js";
 import { CredentialsData, CredentialsPayload, DatasourceConfiguration } from "../types.js";
 import { withDecryptionErrorCode } from "../tools/error.js";
+
+interface CleanupRegistry {
+    register(target: object, heldValue: string): void;
+}
+
+/**
+ * Removes an instance's data and master password from the stores once
+ * nothing can reach the instance any more, eg. a vault source's credentials
+ * after it was locked or removed, or the credentials an app passed to
+ * `unlock()` (B-604). Before, nothing removed them, so they stayed in memory
+ * for as long as the app ran. Where the platform has no
+ * `FinalizationRegistry`, they still stay
+ * @private
+ */
+const FinalizationRegistryClass = (globalThis as any).FinalizationRegistry;
+const __cleanup: CleanupRegistry | null =
+    typeof FinalizationRegistryClass === "function"
+        ? new FinalizationRegistryClass((id: string) => {
+              removeCredentials(id);
+              removeMasterPassword(id);
+          })
+        : null;
 
 /**
  * The signature of legacy encrypted credentials
@@ -201,6 +228,9 @@ export class Credentials {
             open: false
         });
         setMasterPassword(id, masterPassword);
+        if (__cleanup) {
+            __cleanup.register(this, id);
+        }
     }
 
     /**
