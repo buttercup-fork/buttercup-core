@@ -1,6 +1,7 @@
 import { describeVaultDataset } from "./describe.js";
 import { VaultFormatA } from "../VaultFormatA.js";
 import { FormatAVault } from "../../types.js";
+import { SKIPPED_CHANGE_MARKER, rememberFlattening } from "./historyMerge.js";
 
 /**
  * Check if a command should be preserved (not flattened)
@@ -12,8 +13,9 @@ import { FormatAVault } from "../../types.js";
  */
 function mustBePreserved(command: string): boolean {
     const commandName = command.substr(0, 3);
-    // Note: "fmt" and "aid" are generated automatically and do not need to be preserved
-    return ["cmm"].indexOf(commandName) >= 0;
+    // Note: "fmt" and "aid" are generated automatically and do not need to be preserved, and
+    // neither does the merge's marker for a skipped change: flattening replaces its ID (B-861)
+    return ["cmm"].indexOf(commandName) >= 0 && command !== SKIPPED_CHANGE_MARKER;
 }
 
 /**
@@ -32,6 +34,13 @@ export class Flattener {
      * @memberof Flattener
      */
     static PRESERVE_LINES = 5000;
+    /**
+     * Saving without an edit writes the file's own history back instead of the history flattened
+     * at unlock, until the file is longer than this (B-861)
+     * @static
+     * @memberof Flattener
+     */
+    static KEEP_UNFLATTENED_MAX_LINES = 30000;
 
     format: VaultFormatA;
 
@@ -83,10 +92,13 @@ export class Flattener {
             ...cleanHistory, // the newly flattened description commands
             ...history.slice(availableLines) // the existing history minus the flattened portion
         ];
+        // keep the original to remember which changes the description replaced (B-861)
+        const original = [...history];
         // clear the system
         this.format.erase();
         // replay all history (expensive)
         this.format.execute(newHistory);
+        rememberFlattening(this.format.history, original, availableLines);
         // newHistory.forEach(this.format.execute.bind(this._westley));
         return true;
     }
