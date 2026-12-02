@@ -35,7 +35,7 @@ describe("vault encryption compared with iocane", function () {
     });
 
     after(function () {
-        getSharedAppEnv().getProperty("crypto/v1/setDerivationRounds")(null);
+        getSharedAppEnv().getProperty("crypto/v1/setDerivationRounds")(TEST_DERIVATION_ROUNDS);
     });
 
     describe("text", function () {
@@ -105,6 +105,10 @@ describe("vault encryption with the default settings, read by iocane", function 
 
     before(function () {
         getSharedAppEnv().getProperty("crypto/v1/setDerivationRounds")(null);
+    });
+
+    after(function () {
+        getSharedAppEnv().getProperty("crypto/v1/setDerivationRounds")(TEST_DERIVATION_ROUNDS);
     });
 
     it("text", async function () {
