@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import pify from "pify";
@@ -17,6 +18,7 @@ import {
 } from "../types.js";
 
 const RENAME_ATTEMPTS = 10;
+const TEMP_FILE_ATTEMPTS = 5;
 
 function isAccessError(err: unknown): boolean {
     const { code } = err as NodeJS.ErrnoException;
@@ -221,26 +223,58 @@ export class FileDatasource extends TextDatasource {
         } catch (err) {
             if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
         }
-        const tempPath = path.join(
-            path.dirname(target),
-            `.${path.basename(target)}.${process.pid}-${Date.now()}.tmp`
-        );
+        let tempPath: string | null = null;
         try {
-            const file = await fs.promises.open(tempPath, "w", mode);
+            const file = await this._createTempFile(mode);
+            tempPath = file.path;
             try {
-                await file.writeFile(content, "utf8");
-                await file.sync();
+                await file.handle.writeFile(content, "utf8");
+                await file.handle.sync();
             } finally {
-                await file.close();
+                await file.handle.close();
             }
             await renameReplacing(tempPath, target);
         } catch (err) {
-            await fs.promises.unlink(tempPath).catch(() => {});
+            // Only a file this save made: anything else at that path isn't ours
+            if (tempPath) await fs.promises.unlink(tempPath).catch(() => {});
             if (!isAccessError(err)) throw err;
             // The folder doesn't allow new files, or (Windows) another program
             // holds the vault open: write it in place, as before
             await this.writeFile(target, content);
         }
+    }
+
+    /**
+     * Create a new temporary file next to the vault. The name is random and
+     * the file must not exist yet ("wx"), so a file or link that someone else
+     * put in the vault's folder is never opened, followed or written (B-752).
+     * Before, the name was predictable and an existing link was followed
+     * @param mode The vault file's permissions, if it exists
+     * @memberof FileDatasource
+     */
+    async _createTempFile(
+        mode: number | undefined
+    ): Promise<{ handle: fs.promises.FileHandle; path: string }> {
+        for (let attempt = 1; ; attempt += 1) {
+            const tempPath = this._tempFilePath();
+            try {
+                return { handle: await fs.promises.open(tempPath, "wx", mode), path: tempPath };
+            } catch (err) {
+                const { code } = err as NodeJS.ErrnoException;
+                if (code !== "EEXIST" || attempt >= TEMP_FILE_ATTEMPTS) throw err;
+            }
+        }
+    }
+
+    /**
+     * A random path for a temporary file next to the vault
+     * @memberof FileDatasource
+     */
+    _tempFilePath(): string {
+        return path.join(
+            path.dirname(this.path),
+            `.${path.basename(this.path)}.${crypto.randomBytes(12).toString("hex")}.tmp`
+        );
     }
 
     /**
