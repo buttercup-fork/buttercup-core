@@ -52,10 +52,21 @@ describe("facades/entry", function () {
             }).to.throw(/not an Entry/i);
         });
 
-        it("throws if entry facade type is not recognised", function () {
+        it("opens a stored entry of an unknown type with generic fields (B-838)", function () {
             this.entry.setAttribute(Entry.Attributes.FacadeType, "chicken");
+            const { type, fields } = createEntryFacade(this.entry);
+            expect(type).to.equal("chicken");
+            expect(fields.map((field) => field.property)).to.include.members([
+                "title",
+                "username",
+                "password",
+                "URL"
+            ]);
+        });
+
+        it("throws if an unknown entry facade type is asked for", function () {
             expect(() => {
-                createEntryFacade(this.entry);
+                createEntryFacade(this.entry, { type: "chicken" });
             }).to.throw(/No.+found for type/i);
         });
 

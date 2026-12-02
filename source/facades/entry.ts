@@ -1,4 +1,4 @@
-import facadeFieldFactories from "./entryFields.js";
+import facadeFieldFactories, { createGenericFields } from "./entryFields.js";
 import {
     createFieldDescriptor,
     getEntryPropertyValueType,
@@ -265,7 +265,14 @@ export function createEntryFacade(
     }
     const { type } = options;
     const facadeType = type || getEntryFacadeType(entry);
-    const createFields = facadeFieldFactories[facadeType];
+    // A stored entry of a type made by a newer app opens with generic fields,
+    // keeping its type, instead of failing the whole vault (B-838). A new
+    // entry, or a type asked for, still needs a known type
+    const createFields = hasOwn(facadeFieldFactories, facadeType)
+        ? facadeFieldFactories[facadeType]
+        : entry && !type
+          ? createGenericFields
+          : null;
     if (!createFields) {
         throw new Error(`Failed creating entry facade: No factory found for type "${facadeType}"`);
     }

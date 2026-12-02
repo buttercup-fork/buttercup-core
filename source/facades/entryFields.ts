@@ -13,6 +13,12 @@ function createBaseFields(entry: Entry | null): Array<EntryFacadeField> {
     return [createFieldDescriptor(entry, "Title", EntryPropertyType.Property, "title")];
 }
 
+/**
+ * The fields of a stored entry whose type this version doesn't know (made by
+ * a newer app): the title, and every other value as an extra field (B-838)
+ */
+export const createGenericFields = createBaseFields;
+
 function createCreditCardFields(entry: Entry | null): Array<EntryFacadeField> {
     return [
         ...createBaseFields(entry),
