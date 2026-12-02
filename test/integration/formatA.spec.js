@@ -138,10 +138,16 @@ describe("Format A", function () {
             await this.saveAll();
             const vault = this.source.vault;
             expect(vault.findGroupByID(this.group2ID)).to.equal(null);
-            // The move is dropped: the entry stays where it was
+            // G2 comes back under a new ID, with only the entry moved into it (B-861, choice B)
             const moved = vault.findEntryByID(entry.id);
             expect(moved).to.not.equal(null);
-            expect(moved.getGroup().id).to.equal(this.group1ID);
+            expect(moved.getGroup().getTitle()).to.equal("G2");
+            expect(
+                moved
+                    .getGroup()
+                    .getEntries()
+                    .map((e) => e.id)
+            ).to.deep.equal([entry.id]);
             // A second save works too (before the fix every save failed)
             vault.findGroupByID(this.group1ID).createEntry("after");
             await this.source.save();

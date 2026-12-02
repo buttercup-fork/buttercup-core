@@ -22,6 +22,7 @@ import { VaultFormatB } from "../index.common.js";
 import { getFormatForID } from "../io/formatRouter.js";
 import {
     DefaultGroupTitles,
+    History,
     VaultFormatID,
     VaultLiveSnapshot,
     VaultSourceID,
@@ -182,6 +183,8 @@ export class VaultSource extends EventEmitter {
     _name: string;
     _order: number;
     _queue: ChannelQueue;
+    // The file's history from the last diff that found no difference (B-861)
+    _remoteHistory: { vault: Vault; history: History } | null = null;
     _shares: Array<any> = [];
     // Bumped by a forced lock, which drops every state change queued before it
     _stateGeneration: number = 0;
@@ -531,7 +534,10 @@ export class VaultSource extends EventEmitter {
             if (Format !== vault.format.getFormat()) {
                 throw new Error("Loaded format does not match that of current vault");
             }
-            return Format.historiesDiffer(vault.format.history, history);
+            const differ = Format.historiesDiffer(vault.format.history, history);
+            // save() may write the file's own history back when nothing differs (B-861)
+            this._remoteHistory = differ ? null : { vault, history };
+            return differ;
         });
     }
 
@@ -725,6 +731,7 @@ export class VaultSource extends EventEmitter {
     async save(config: VaultSourceSaveOptions = {}) {
         const { storeOfflineCopy = true } = config;
         await this._enqueueStateChange(async (assertCurrent) => {
+            this._remoteHistory = null;
             if (await this.localDiffersFromRemote()) {
                 assertCurrent();
                 await this.mergeFromRemote();
@@ -734,6 +741,16 @@ export class VaultSource extends EventEmitter {
             const vault = this._vault!;
             // Linked values may have changed since their copies were stored
             vault._updatePropertyLinkCopies();
+            // Without an edit since the file was read, a vault flattened at unlock writes the
+            // file's own history back (B-861)
+            // Set by localDiffersFromRemote() above; TypeScript doesn't see that
+            const remote = this._remoteHistory as VaultSource["_remoteHistory"];
+            this._remoteHistory = null;
+            const Format = vault.format.getFormat();
+            const history =
+                remote && remote.vault === vault && typeof Format.historyToWrite === "function"
+                    ? Format.historyToWrite(vault.format.history, remote.history)
+                    : vault.format.history;
             // Capture encrypted content
             let encryptedContent: string | null = null;
             const encryptedCallback = ({ content }: { content: string }) => {
@@ -743,7 +760,7 @@ export class VaultSource extends EventEmitter {
             // Save
             try {
                 await datasource.save(
-                    vault.format.history,
+                    history,
                     prepareDatasourceCredentials(this._credentials as Credentials, datasource.type)
                 );
             } catch (err) {

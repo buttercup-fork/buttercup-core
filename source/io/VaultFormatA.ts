@@ -48,6 +48,11 @@ import { getMasterPassword } from "../credentials/memory/password.js";
 import { historyArrayToString, historyStringToArray } from "./common.js";
 import { smartStripRemovedAssets } from "./formatA/merge.js";
 import {
+    historiesDiffer as historiesDifferByChanges,
+    historyToWrite,
+    mergeHistories
+} from "./formatA/historyMerge.js";
+import {
     EntryChange,
     EntryChangeType,
     EntryID,
@@ -116,6 +121,17 @@ function getVaultAttributesFromHistory(history: History): PropertyKeyValueObject
     return format.getVaultAttributes();
 }
 
+/**
+ * Whether two histories differ, by the common part that VaultComparator finds. Used for
+ * histories that can't be compared by their change IDs (B-861)
+ */
+function previousHistoriesDiffer(historyA: History, historyB: History): boolean {
+    const differences = VaultComparator.calculateHistoryDifferences(historyA, historyB);
+    return (
+        differences === null || differences.original.length > 0 || differences.secondary.length > 0
+    );
+}
+
 export class VaultFormatA extends VaultFormat {
     static async encodeRaw(rawContent: History, credentials: Credentials): Promise<string> {
         const compress = getSharedAppEnv().getProperty("compression/v1/compressText");
@@ -158,12 +174,16 @@ export class VaultFormatA extends VaultFormat {
     }
 
     static historiesDiffer(historyA: History, historyB: History): boolean {
-        const differences = VaultComparator.calculateHistoryDifferences(historyA, historyB);
-        return (
-            differences === null ||
-            differences.original.length > 0 ||
-            differences.secondary.length > 0
-        );
+        return historiesDifferByChanges(historyA, historyB, previousHistoriesDiffer);
+    }
+
+    /**
+     * The history to save when the vault doesn't differ from the file it was read from (B-861)
+     * @param local The vault's history
+     * @param file The file's history
+     */
+    static historyToWrite(local: History, file: History): History {
+        return historyToWrite(local, file);
     }
 
     static isEncrypted(contents: string): boolean {
@@ -203,17 +223,25 @@ export class VaultFormatA extends VaultFormat {
         if (differences === null) {
             throw new Error("Failed merging vault histories: No common base");
         }
-        // Do a full merge to ensure the differences are merged, if any
-        const { original: newHistoryBase, secondary: newHistoryIncoming, common } = differences;
-        const inlineHistory = [
-            ...common,
-            ...smartStripRemovedAssets([...newHistoryBase, ...newHistoryIncoming])
-        ];
-        // Prepare vault target
-        const newVault = new Vault(VaultFormatA);
-        newVault.format.erase();
-        // merge all history and execute on new vault
-        newVault.format.execute(inlineHistory);
+        let newVault: Vault;
+        try {
+            // Keeps the base as it is and adds the incoming changes it doesn't have (B-861)
+            newVault = mergeHistories(base, incoming);
+        } catch (err) {
+            // Histories it can't merge (MergeFallback), and any error it runs into, are merged as
+            // before, so a save never fails where the previous merge worked (B-861, review F-2).
+            // Do a full merge to ensure the differences are merged, if any
+            const { original: newHistoryBase, secondary: newHistoryIncoming, common } = differences;
+            const inlineHistory = [
+                ...common,
+                ...smartStripRemovedAssets([...newHistoryBase, ...newHistoryIncoming])
+            ];
+            // Prepare vault target
+            newVault = new Vault(VaultFormatA);
+            newVault.format.erase();
+            // merge all history and execute on new vault
+            newVault.format.execute(inlineHistory);
+        }
         // Replaying the incoming commands last may have changed the attachments key (B-755)
         const keyAttributes = getMergedKeyAttributes(
             getVaultAttributesFromHistory(base),
