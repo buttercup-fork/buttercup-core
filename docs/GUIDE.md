@@ -21,6 +21,7 @@ A task-oriented guide to using `buttercup` as a library: opening a vault, and li
     - [Signing in with another entry](#signing-in-with-another-entry)
     - [Deleting an entry](#deleting-an-entry)
 - [Saving and locking](#saving-and-locking)
+    - [Changing the master password](#changing-the-master-password)
 - [Merging conflict copies](#merging-conflict-copies)
 - [Other storage backends](#other-storage-backends)
 - [Low-level access without a VaultSource](#low-level-access-without-a-vaultsource)
@@ -392,6 +393,55 @@ await source.lock({ force: true }); // Don't wait for a stuck save: unsaved chan
 ```
 
 The save and anything queued behind it then reject with `ErrorCode.SourceLocked`. The vault can be unlocked again straight away.
+
+### Changing the master password
+
+The source must be unlocked:
+
+```javascript
+await source.changeMasterPassword("old password", "new password");
+```
+
+If this rejects after the vault may have been sent, **the password may still have changed, or may change later**. For example, the vault was written but the reply was lost, the app closed, or the source was locked with `force`. A slow server can also finish the write some time later. So tell the user to keep **both** passwords until the result is known.
+
+Until then, the source keeps its credentials encrypted with each password. After it's locked, or the app restarts, `unlock()` accepts the password that the vault has.
+
+If the source is still unlocked, a save or update checks which password the vault has:
+
+```javascript
+source.on("passwordChanged", () => {
+    // Also emitted when an earlier change turns out to have worked
+});
+
+try {
+    await source.changeMasterPassword(oldPassword, newPassword);
+} catch (err) {
+    // Not known yet. Later, once the vault can be reached again:
+    await source.update();
+    const changed = await source.testMasterPassword(newPassword);
+    // If `changed` is false, the vault still had the old password. You can
+    // try again, but the write could still arrive
+}
+```
+
+- `save()` and `update()` fail, and write nothing, if they can't find out which password is right. They give `ErrorCode.VaultMismatch` if the new password opens another vault there. `unlock()` gives it too, if the password only fits credentials kept for a change.
+- If they find that the vault has the new password, edits made since the change was sent may only be in memory, **even if they had been saved**. So `update()` then always merges the vault and writes it, even if it finds no differences. Until that works, `source.vault.format.dirty` is `true`, and locking the source loses them. This can also happen if `changeMasterPassword()` rejects. **Save before you lock.**
+- `dirty` doesn't show every unsaved edit: Format B vaults don't set it for edits, and in Format A `update()` resets it while an edit is only in memory. Keep your own list of unsaved edits rather than relying on `dirty`.
+- Check the new password with `testMasterPassword()` while the source is **unlocked**. While it's locked, it accepts every password the source has credentials for, even one the vault never had.
+- Offline copies can't be opened with a password whose change isn't confirmed.
+
+**Security:** until a change is confirmed, every password that was tried can decrypt the sign-in details stored with the source (eg. cloud tokens), even if the vault never had that password. Don't try a password that someone else knows. Once the source uses a new password, the old credentials are removed when the source is next stored (if storing fails, they stay until it works), along with those of any earlier changes. Those of later changes are kept. If the vault keeps the old password, the others stay until a later change succeeds. This only affects the stored source. An older copy of the vault file still opens with the password it had.
+
+This doesn't cover these cases:
+
+1. **A delayed write with another password arrives after the source switched to the new one.** This can be a save made with the old password (before the change, or while its result wasn't known), or an earlier change. The vault then has a password that the source no longer has credentials for, so the source can't be unlocked. The vault itself still opens with that password: remove the source (keep the vault itself), then add the vault again with that password. Edits that were only in the version it replaced are lost. If the source is still unlocked, `source.write()` writes the open vault with the new password instead, which avoids the lockout and keeps its edits; but it overwrites whatever other devices saved since, and a late write can still arrive after it. **To avoid this, don't call `save()` or `write()` while a change's result isn't known**, and pause any automatic saving. Use `update()` to find out. A save that timed out can still arrive, even after `update()` has found the new password.
+2. **The write arrives before a save or update notices it.** It can arrive before or after the source is locked, and even after an `update()` that still found the old password. **Edits saved after the change was sent can then be lost without an error, while `dirty` is `false`**, so don't rely on `dirty` to find them. To avoid this, don't edit or save until the result is known.
+3. **The write arrives after the source was unlocked again with the old password.** Saves and updates then fail with `ErrorCode.DecryptionFailed`. Locking the source and unlocking it with the new password works, but **edits made after the change was sent are lost, even if they had been saved**. While the source is still unlocked, `source.write()` keeps them: it writes the open vault with the password the source uses (the old one), which also works after a lock or a restart; but it overwrites whatever other devices saved since, and a late write can still arrive after it. Otherwise ask the user to copy or export them before locking.
+4. **Another try with the same password arrives after a retry worked, or after a later request confirmed the change.** It can undo edits that were saved since it was sent, without an error. `update()` keeps them in the open vault but doesn't write them back, and `dirty` is `false`. Locking then loses them, unless they're saved again first. So `changed` being `true` doesn't mean that no other try can arrive. A late save without a password change can undo edits in the same way.
+5. **A different vault replaces this one at the same location while a change's result isn't known, and the master password is changed there too.** Credentials that are still needed can then be removed or not be used, so the right password for the vault at that location can fail with `ErrorCode.VaultMismatch` or `ErrorCode.DecryptionFailed`. That vault still opens with it: remove the source (keep the vault itself), then add the vault again with that password. `unlock()` doesn't report a different vault if the source's current password opens it. **To avoid this, check that it's the right vault before you change the password again** (eg. compare `source.vault.id` with the ID from before the first try).
+6. **Another device saves between the change's last read of the vault and its write.** That save is overwritten without an error, as with any save that crosses another; the change reads and writes more than a save, so this window is about twice as long. A later version will check that the vault didn't change before writing it.
+
+If a change is interrupted, the safest thing is not to edit or save the vault until the result is known. Even then, a try that hasn't finished can still arrive (see case 4). The read after a failed write only confirms the change if it finds the same vault, in the same format, opening with the new password. Versions before 8.2.0 ignore the extra credentials and remove them when they store the source, so don't go back to one while a result isn't known.
 
 ## Merging conflict copies
 

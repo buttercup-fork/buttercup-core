@@ -19,11 +19,13 @@ import { TextDatasource } from "../datasources/TextDatasource.js";
 import { VaultManager } from "./VaultManager.js";
 import { convertFormatAVault } from "../io/formatB/conversion.js";
 import { VaultFormatB } from "../index.common.js";
+import { historyArrayToString } from "../io/common.js";
 import { getFormatForID } from "../io/formatRouter.js";
 import {
     DefaultGroupTitles,
     History,
     VaultFormatID,
+    VaultID,
     VaultLiveSnapshot,
     VaultSourceID,
     VaultSourceStatus
@@ -35,6 +37,34 @@ interface StateChangeEnqueuedFunction {
      *  change was queued: call it after each wait, before touching the source
      */
     (assertCurrent: () => void): void | Promise<any>;
+}
+
+/**
+ * Credentials for a master password change whose result isn't known. The vault
+ * may have been written with this password, or a write that was sent may still
+ * arrive (B-856).
+ */
+interface PendingCredentials {
+    /** Only set if the change was made since the source was unlocked */
+    credentials: Credentials | null;
+    /** The source's credentials, encrypted with the new password */
+    secureString: string;
+    /**
+     * The vault that was changed. Another vault can open with the same
+     * password, and then says nothing about this one's
+     */
+    vaultID: VaultID;
+}
+
+/**
+ * What the remote holds
+ */
+interface RemoteVault {
+    /** The history as it was saved, to compare exactly */
+    content: string;
+    Format: any;
+    history: History;
+    vaultID: VaultID;
 }
 
 interface StateChangeAbort {
@@ -112,6 +142,18 @@ function processDehydratedCredentials(
     return Credentials.fromSecureString(credentialsString, masterPassword);
 }
 
+async function credentialsOpenWith(
+    credentialsString: string,
+    masterPassword: string
+): Promise<boolean> {
+    try {
+        await processDehydratedCredentials(credentialsString, masterPassword);
+        return true;
+    } catch (err) {
+        return false;
+    }
+}
+
 /**
  * Mark a WebDAV source's credentials as allowing a plain `http` endpoint
  * (B-684). Other datasource types are left alone.
@@ -164,14 +206,28 @@ export class VaultSource extends EventEmitter {
             type,
             colour = DEFAULT_COLOUR,
             order = DEFAULT_ORDER,
-            meta = {}
+            meta = {},
+            pendingCredentials
         } = target;
-        return new VaultSource(name, type, credentials, {
+        const source = new VaultSource(name, type, credentials, {
             id,
             colour,
             order,
             meta
         });
+        if (Array.isArray(pendingCredentials)) {
+            source._pendingCredentials = pendingCredentials
+                .filter(
+                    (item) =>
+                        typeof item?.credentials === "string" && typeof item.vaultID === "string"
+                )
+                .map((item) => ({
+                    credentials: null,
+                    secureString: item.credentials,
+                    vaultID: item.vaultID
+                }));
+        }
+        return source;
     }
 
     _attachmentManager: AttachmentManager | null = null;
@@ -180,8 +236,15 @@ export class VaultSource extends EventEmitter {
     _datasource: TextDatasource | null = null;
     _id: VaultSourceID;
     _meta: VaultSourceMetadata;
+    // A master password change's write may have replaced edits that were saved
+    // after it, so some may only be in memory. Set until the merged vault is
+    // written: the format's `dirty` isn't enough, as merging resets it (B-856)
+    _mustWriteMerge: boolean = false;
     _name: string;
     _order: number;
+    // Master password changes whose result isn't known, oldest first (B-856).
+    // Always changed together with `_credentials`, with no wait between them
+    _pendingCredentials: Array<PendingCredentials> = [];
     _queue: ChannelQueue;
     // The file's history from the last diff that found no difference (B-861)
     _remoteHistory: { vault: Vault; history: History } | null = null;
@@ -322,7 +385,11 @@ export class VaultSource extends EventEmitter {
     }
 
     /**
-     * Change the master vault password
+     * Change the master vault password. If this fails, the vault may still
+     * have been written with the new password (eg. if only the reply was
+     * lost), or may be later. So the source keeps its credentials for both
+     * passwords until that's known, and `unlock` takes the one that opens the
+     * vault.
      * @param oldPassword The original/current password
      * @param newPassword The new password to change to
      * @param meta Optional metadata
@@ -364,15 +431,8 @@ export class VaultSource extends EventEmitter {
                 throw new Error("Datasource not capable of changing password at this time");
             }
         }
-        // Clear offline cache
-        await storeSourceOfflineCopy(this._vaultManager!._cacheStorage, this.id, null);
         // Change password
-        const newCredentials = Credentials.fromCredentials(
-            this._credentials as Credentials,
-            oldPassword
-        );
-        setMasterPassword(newCredentials.id, newPassword);
-        await this._updateVaultCredentials(newCredentials);
+        await this._changeVaultPassword(oldPassword, newPassword);
         // Re-lock if it was locked earlier
         if (wasLocked) {
             await this.lock();
@@ -426,6 +486,9 @@ export class VaultSource extends EventEmitter {
         const formatBSource = convertFormatAVault(this.vault.format.source);
         const format = new VaultFormatB(formatBSource);
         this._vault = new Vault(format);
+        if (this._mustWriteMerge) {
+            this._vault.format.dirty = true;
+        }
     }
 
     /**
@@ -434,25 +497,10 @@ export class VaultSource extends EventEmitter {
      */
     dehydrate(): Promise<string> {
         return this._enqueueStateChange(async () => {
-            const payload = {
-                v: 2,
-                id: this.id,
-                name: this.name,
-                type: this.type,
-                status: VaultSource.STATUS_LOCKED,
-                colour: this.colour,
-                order: this.order,
-                meta: this.meta,
-                credentials: null as string | null
-            };
             if (this.status === VaultSource.STATUS_PENDING) {
                 throw new Layerr(`Failed dehydrating source: Source in pending state: ${this.id}`);
-            } else if (this.status === VaultSource.STATUS_LOCKED) {
-                payload.credentials = this._credentials as string;
-            } else {
-                payload.credentials = await (<Credentials>this._credentials).toSecureString();
             }
-            return JSON.stringify(payload);
+            return this._createRecord();
         }).catch((err) => {
             // Queued behind a change that a forced lock dropped: it only
             // reads the source, so it can run again in the new queue
@@ -563,19 +611,26 @@ export class VaultSource extends EventEmitter {
             if (this.status === VaultSource.STATUS_LOCKED) return;
             this._status = VaultSource.STATUS_PENDING;
             const currentCredentials = this._credentials;
+            const currentPending = this._pendingCredentials;
             const currentVault = this._vault;
             const currentDatasource = this._datasource;
             const currentAttachmentMgr = this._attachmentManager;
             try {
                 const credentialsStr = await (<Credentials>this._credentials).toSecureString();
                 this._credentials = credentialsStr;
+                this._pendingCredentials = this._pendingCredentials.map((item) => ({
+                    ...item,
+                    credentials: null
+                }));
                 this._datasource = null;
                 this._vault = null;
                 this._attachmentManager = null;
                 this._status = VaultSource.STATUS_LOCKED;
                 this.emit("locked");
+                this._mustWriteMerge = false;
             } catch (err) {
                 this._credentials = currentCredentials;
+                this._pendingCredentials = currentPending;
                 this._datasource = currentDatasource;
                 this._vault = currentVault;
                 this._status = VaultSource.STATUS_UNLOCKED;
@@ -619,6 +674,9 @@ export class VaultSource extends EventEmitter {
         }
         const newVault = Format.vaultFromMergedHistories(history, vault.format.history);
         vault._updateFormat(newVault.format);
+        if (this._mustWriteMerge) {
+            vault.format.dirty = true;
+        }
         return vault;
     }
 
@@ -732,7 +790,11 @@ export class VaultSource extends EventEmitter {
         const { storeOfflineCopy = true } = config;
         await this._enqueueStateChange(async (assertCurrent) => {
             this._remoteHistory = null;
-            if (await this.localDiffersFromRemote()) {
+            if (this._canSettlePassword()) {
+                await this._settlePassword(assertCurrent);
+            }
+            // As in update(): the comparison doesn't find everything
+            if (this._mustWriteMerge || (await this.localDiffersFromRemote())) {
                 assertCurrent();
                 await this.mergeFromRemote();
             }
@@ -770,6 +832,7 @@ export class VaultSource extends EventEmitter {
             // Clear state
             vault.format.dirty = false;
             assertCurrent();
+            this._mustWriteMerge = false;
             // Handle offline state
             if (storeOfflineCopy && encryptedContent) {
                 // Store an offline copy for later use
@@ -835,6 +898,13 @@ export class VaultSource extends EventEmitter {
         return this._datasource!.supportsAttachments();
     }
 
+    /**
+     * Test if a password is the source's master password. After a password
+     * change whose result isn't known, a locked source accepts both passwords,
+     * because either one may open the vault.
+     * @param password The password to test
+     * @memberof VaultSource
+     */
     async testMasterPassword(password: string): Promise<boolean> {
         if (
             this.status !== VaultSourceStatus.Locked &&
@@ -842,16 +912,17 @@ export class VaultSource extends EventEmitter {
         ) {
             throw new Error(`Source in invalid state for password test: ${this.status}`);
         }
-        const credStr =
+        const credStrs =
             this.status === VaultSourceStatus.Locked
-                ? (this._credentials as string)
-                : await (<Credentials>this._credentials).toSecureString();
-        try {
-            await processDehydratedCredentials(credStr, password);
-            return true;
-        } catch (err) {
-            return false;
+                ? [
+                      this._credentials as string,
+                      ...this._pendingCredentials.map((item) => item.secureString)
+                  ]
+                : [await (<Credentials>this._credentials).toSecureString()];
+        for (const credStr of credStrs) {
+            if (await credentialsOpenWith(credStr, password)) return true;
         }
+        return false;
     }
 
     async unlock(vaultCredentials: Credentials, config: VaultSourceUnlockOptions = {}) {
@@ -874,12 +945,18 @@ export class VaultSource extends EventEmitter {
         }
         const masterPassword = getMasterPassword(vaultCredentials.id)!;
         const originalCredentials = this._credentials;
+        const originalPending = this._pendingCredentials;
         this._status = VaultSource.STATUS_PENDING;
+        let passwordSettled = false;
         await this._enqueueStateChange(async () => {
             // Get offline content if available and requested
             const offlineContent = loadOfflineCopy ? await this.getOfflineContent() : null;
-            const credentials: Credentials = (this._credentials =
-                await processDehydratedCredentials(this._credentials as string, masterPassword));
+            const { credentials, pending } = await this._openCredentials(
+                masterPassword,
+                // Neither an offline copy nor a new vault shows which
+                // password the vault has
+                /* allowPending: */ typeof offlineContent !== "string" && !initialiseRemote
+            );
             if (allowInsecureEndpoint) {
                 allowInsecureWebDAV(credentials);
             }
@@ -918,6 +995,19 @@ export class VaultSource extends EventEmitter {
                 const { Format, history } = await datasource.load(credentials);
                 this._vault = Vault.createFromHistory(history, Format);
             }
+            if (pending && this._vault.id !== pending.vaultID) {
+                throw new Layerr(
+                    { info: { code: ErrorCode.VaultMismatch } },
+                    `Remote holds another vault (${this._vault.id}): ${this.id}`
+                );
+            }
+            // Only now: the vault opened with this password, or was written with it
+            this._credentials = credentials;
+            if (pending) {
+                this._dropPendingCredentialsUpTo(pending);
+                await this._storeSettledCredentials();
+                passwordSettled = true;
+            }
             // Optimise storage
             try {
                 this._vault!.format.optimise();
@@ -946,9 +1036,13 @@ export class VaultSource extends EventEmitter {
             this._vault = null;
             this._datasource = null;
             this._credentials = originalCredentials;
+            this._pendingCredentials = originalPending;
             this._attachmentManager = null;
             throw new Layerr(err, "Failed unlocking source");
         });
+        if (passwordSettled) {
+            this._emitPasswordSettled();
+        }
     }
 
     /**
@@ -959,16 +1053,31 @@ export class VaultSource extends EventEmitter {
      */
     async update({ skipDiff = false } = {}) {
         const didUpdate = await this._enqueueStateChange(
-            (assertCurrent) =>
-                (skipDiff ? Promise.resolve(false) : this.localDiffersFromRemote()).then(
-                    (differs) => {
-                        if (differs) {
-                            assertCurrent();
-                            return this.mergeFromRemote().then(() => true);
-                        }
-                        return false;
-                    }
-                ),
+            async (assertCurrent) => {
+                if (skipDiff) return false;
+                if (this._canSettlePassword()) {
+                    await this._settlePassword(assertCurrent);
+                }
+                // Edits that were saved with the old password may only be here
+                // now. Also after a switch in an earlier save or update. Always
+                // written: the comparison doesn't find everything, eg. deletions
+                if (this._mustWriteMerge) {
+                    await this.mergeFromRemote();
+                    assertCurrent();
+                    await this._writeMerged(
+                        this._datasource!,
+                        this._vault!,
+                        this._credentials as Credentials
+                    );
+                    assertCurrent();
+                    this._mustWriteMerge = false;
+                    return true;
+                }
+                if (!(await this.localDiffersFromRemote())) return false;
+                assertCurrent();
+                await this.mergeFromRemote();
+                return true;
+            },
             // @todo shares
             // .then(() => initialiseShares(this)),
             /* stack */ "updating"
@@ -996,6 +1105,7 @@ export class VaultSource extends EventEmitter {
             );
             vault.format.dirty = false;
             assertCurrent();
+            this._mustWriteMerge = false;
             await this._updateInsights();
         }, /* stack */ "saving");
         this.emit("updated");
@@ -1008,6 +1118,156 @@ export class VaultSource extends EventEmitter {
         //         share.applyToArchive(this.archive);
         //     }
         // });
+    }
+
+    /**
+     * Write the vault with a new master password. This is a state change of
+     * its own: joined to a queued save, it would first load the vault, which
+     * still has the old password, with the new one (B-856).
+     */
+    async _changeVaultPassword(oldPassword: string, newPassword: string) {
+        let switched = false;
+        const change = this._enqueueStateChange(async (assertCurrent) => {
+            if (this.status !== VaultSource.STATUS_UNLOCKED) {
+                throw new Layerr(
+                    `Failed updating vault credentials: Source is not unlocked: ${this.id}`
+                );
+            }
+            const datasource = this._datasource!;
+            const vault = this._vault!;
+            // Another change may have run since this one was queued
+            if (getMasterPassword((<Credentials>this._credentials).id) !== oldPassword) {
+                throw new Error("Old password does not match current unlocked instance value");
+            }
+            const credentials = Credentials.fromCredentials(
+                this._credentials as Credentials,
+                oldPassword
+            );
+            setMasterPassword(credentials.id, newPassword);
+            const pending: PendingCredentials = {
+                credentials,
+                secureString: await credentials.toSecureString(),
+                vaultID: vault.id
+            };
+            // Trying the last change again doesn't need another copy
+            const last = this._pendingCredentials[this._pendingCredentials.length - 1];
+            const isRetry = !!last && (await credentialsOpenWith(last.secureString, newPassword));
+            assertCurrent();
+            this._pendingCredentials = [
+                ...this._pendingCredentials.filter((item) => !isRetry || item !== last),
+                pending
+            ];
+            try {
+                // Stored before the vault is written: if the app closes after
+                // that, only the new credentials fit the vault
+                await this._storeRecord();
+                assertCurrent();
+                // Clear offline cache
+                await storeSourceOfflineCopy(this._vaultManager!._cacheStorage, this.id, null);
+                assertCurrent();
+            } catch (err) {
+                // Nothing was sent, so only an earlier try still needs its copy
+                if (!isRetry) {
+                    this._pendingCredentials = this._pendingCredentials.filter(
+                        (item) => item.secureString !== pending.secureString
+                    );
+                }
+                throw err;
+            }
+            // As text: the history can change while it's being written
+            const sent = historyArrayToString(vault.format.history);
+            try {
+                await datasource.save(
+                    vault.format.history,
+                    prepareDatasourceCredentials(credentials, datasource.type)
+                );
+            } catch (err) {
+                assertCurrent();
+                // It may have been written all the same, eg. if the reply was lost
+                const remote = await this._loadRemote(datasource, credentials).catch(() => null);
+                assertCurrent();
+                if (
+                    !remote ||
+                    remote.vaultID !== vault.id ||
+                    remote.Format !== vault.format.getFormat()
+                ) {
+                    throw err;
+                }
+                if (remote.content !== sent) {
+                    // An earlier try with this password was written instead,
+                    // so anything changed since then is only here
+                    this._mergeRemote(vault, remote);
+                    await this._writeMerged(datasource, vault, credentials);
+                }
+            }
+            assertCurrent();
+            vault.format.dirty = false;
+            this._mustWriteMerge = false;
+            this._usePendingCredentials(pending);
+            switched = true;
+            await this._storeSettledCredentials();
+            try {
+                await this._updateInsights();
+            } catch (err) {
+                // The password has been changed, so this mustn't look like a failure
+                console.error(`Failed updating insights for vault: ${this.id}`, err);
+            }
+        });
+        try {
+            await change;
+        } catch (err) {
+            // Force-locked after the switch, so the password has been changed
+            if (switched) this._emitPasswordSettled();
+            throw err;
+        }
+        this.emit("updated");
+    }
+
+    /**
+     * Whether a master password change that was made since unlocking has a
+     * result that isn't known
+     */
+    _canSettlePassword(): boolean {
+        return this._pendingCredentials.some((item) => item.credentials);
+    }
+
+    /**
+     * Create the record of this source for storage
+     */
+    async _createRecord(): Promise<string> {
+        // Read before waiting, so that they belong together
+        const credentials = this._credentials;
+        const pending = this._pendingCredentials;
+        const payload = {
+            v: 2,
+            id: this.id,
+            name: this.name,
+            type: this.type,
+            status: VaultSource.STATUS_LOCKED,
+            colour: this.colour,
+            order: this.order,
+            meta: this.meta,
+            credentials:
+                typeof credentials === "string" ? credentials : await credentials.toSecureString(),
+            // Left out if there are none. Older versions ignore and drop it
+            pendingCredentials:
+                pending.length > 0
+                    ? pending.map(({ secureString, vaultID }) => ({
+                          credentials: secureString,
+                          vaultID
+                      }))
+                    : undefined
+        };
+        return JSON.stringify(payload);
+    }
+
+    /**
+     * Forget pending credentials that are now in use, and those of changes
+     * made before. Later changes may still arrive, so they're kept.
+     */
+    _dropPendingCredentialsUpTo(pending: PendingCredentials) {
+        const index = this._pendingCredentials.indexOf(pending);
+        this._pendingCredentials = this._pendingCredentials.slice(index + 1);
     }
 
     /**
@@ -1046,6 +1306,193 @@ export class VaultSource extends EventEmitter {
         const channel = this._queue.channel("state");
         const queued = stack ? channel.enqueue(task, undefined, stack) : channel.enqueue(task);
         return Promise.race([queued, this._stateAbort.promise]);
+    }
+
+    /**
+     * Open the stored credentials with a master password
+     * @param masterPassword The password
+     * @param allowPending Whether pending credentials can be used
+     * @returns The credentials, and which pending ones they are, if any
+     */
+    async _openCredentials(
+        masterPassword: string,
+        allowPending: boolean
+    ): Promise<{ credentials: Credentials; pending: PendingCredentials | null }> {
+        try {
+            const credentials = await processDehydratedCredentials(
+                this._credentials as string,
+                masterPassword
+            );
+            return { credentials, pending: null };
+        } catch (err) {
+            // The oldest first, which keeps the most of the others
+            for (const pending of allowPending ? this._pendingCredentials : []) {
+                try {
+                    const credentials = await processDehydratedCredentials(
+                        pending.secureString,
+                        masterPassword
+                    );
+                    return { credentials, pending };
+                } catch (_) {}
+            }
+            // Apps recognise a wrong password by this error
+            throw err;
+        }
+    }
+
+    /**
+     * Load what the remote holds now
+     */
+    async _loadRemote(datasource: TextDatasource, credentials: Credentials): Promise<RemoteVault> {
+        if (datasource.type !== "text") {
+            // Only clear if not a TextDatasource
+            datasource.setContent("");
+        }
+        const { Format, history } = await datasource.load(
+            prepareDatasourceCredentials(credentials, datasource.type)
+        );
+        // Before creating a vault from the history, which could change it
+        const content = historyArrayToString(history);
+        const { id: vaultID } = Vault.createFromHistory(history, Format);
+        return { content, Format, history, vaultID };
+    }
+
+    _mergeRemote(vault: Vault, remote: RemoteVault) {
+        const merged = remote.Format.vaultFromMergedHistories(remote.history, vault.format.history);
+        vault._updateFormat(merged.format);
+    }
+
+    /**
+     * Find out if a master password change that seemed to fail was written
+     * after all, and use its password from now on if it was. Only for use
+     * inside a state change, where nothing else can write the vault, and
+     * before it reads or writes the vault itself: a save must never read it
+     * with one password and write it with the other.
+     * @throws Throws if it can't be found out, eg. while offline
+     */
+    async _settlePassword(assertCurrent: () => void): Promise<void> {
+        const datasource = this._datasource!;
+        const vault = this._vault!;
+        try {
+            await this._loadRemote(datasource, this._credentials as Credentials);
+            assertCurrent();
+            // A write may still arrive, so the others are kept
+        } catch (err) {
+            if (getErrorCode(err as Error) !== ErrorCode.DecryptionFailed) throw err;
+            assertCurrent();
+            for (const pending of this._pendingCredentials) {
+                if (!pending.credentials) continue;
+                let remote: RemoteVault;
+                try {
+                    remote = await this._loadRemote(datasource, pending.credentials);
+                } catch (err2) {
+                    if (getErrorCode(err2 as Error) !== ErrorCode.DecryptionFailed) throw err2;
+                    continue;
+                } finally {
+                    assertCurrent();
+                }
+                if (remote.vaultID !== vault.id) {
+                    throw new Layerr(
+                        { info: { code: ErrorCode.VaultMismatch } },
+                        `Remote holds another vault (${remote.vaultID}): ${this.id}`
+                    );
+                }
+                this._usePendingCredentials(pending);
+                this._setMustWriteMerge();
+                const stored = this._storeSettledCredentials();
+                // Not after storing them: a forced lock can come first, and
+                // storing them may never finish
+                this._emitPasswordSettled();
+                await stored;
+                assertCurrent();
+                return;
+            }
+            throw err;
+        }
+    }
+
+    /**
+     * Write a vault that was merged with the remote. It stays dirty if that
+     * fails, because some of it is only in memory.
+     */
+    async _writeMerged(datasource: TextDatasource, vault: Vault, credentials: Credentials) {
+        this._setMustWriteMerge();
+        vault.format.dirty = true;
+        // Linked values may have changed since their copies were stored
+        vault._updatePropertyLinkCopies();
+        await datasource.save(
+            vault.format.history,
+            prepareDatasourceCredentials(credentials, datasource.type)
+        );
+        vault.format.dirty = false;
+    }
+
+    /**
+     * Tell listeners that an earlier master password change, which had seemed
+     * to fail, did happen. A listener that fails mustn't fail the save, update
+     * or unlock that found out.
+     */
+    _emitPasswordSettled() {
+        // Separately: the manager stores the source again after "updated"
+        for (const event of ["passwordChanged", "updated"]) {
+            try {
+                this.emit(event);
+            } catch (err) {
+                console.error(`Failed handling changed password for vault: ${this.id}`, err);
+            }
+        }
+    }
+
+    /**
+     * Remember that the merged vault must be written. Also marks the vault
+     * that is open now as dirty: converting it makes a new one, which can
+     * happen while a state change is waiting.
+     */
+    _setMustWriteMerge() {
+        this._mustWriteMerge = true;
+        this._vault!.format.dirty = true;
+    }
+
+    /**
+     * Store this source's record now, without waiting for queued changes. For
+     * use inside a state change, where `dehydrate()` would wait for itself.
+     */
+    async _storeRecord() {
+        const manager = this._vaultManager;
+        const isManaged = () => manager?.getSourceForID(this.id) === this;
+        let credentials: string | Credentials;
+        let pending: Array<PendingCredentials>;
+        let record: string;
+        do {
+            // Don't store a source that was removed
+            if (!isManaged()) return;
+            credentials = this._credentials;
+            pending = this._pendingCredentials;
+            record = await this._createRecord();
+        } while (credentials !== this._credentials || pending !== this._pendingCredentials);
+        if (!isManaged()) return;
+        await manager!._storeDehydratedSource(this.id, record);
+    }
+
+    /**
+     * Store the credentials after pending ones turned out to be right, and
+     * remove the offline copy, which can have the earlier password. Doesn't
+     * fail: the record stored before has these credentials too.
+     */
+    async _storeSettledCredentials() {
+        const generation = this._stateGeneration;
+        try {
+            await this._storeRecord();
+        } catch (err) {
+            console.error(`Failed storing changed credentials for vault: ${this.id}`, err);
+        }
+        // Force-locked in the meantime: there can be a newer offline copy
+        if (this._stateGeneration !== generation) return;
+        try {
+            await storeSourceOfflineCopy(this._vaultManager!._cacheStorage, this.id, null);
+        } catch (err) {
+            console.error(`Failed removing offline copy for vault: ${this.id}`, err);
+        }
     }
 
     _unloadShares() {
@@ -1089,14 +1536,18 @@ export class VaultSource extends EventEmitter {
         await this._datasource!.updateInsights(insights);
     }
 
-    async _updateVaultCredentials(newCredentials: Credentials) {
-        if (this.status !== VaultSource.STATUS_UNLOCKED) {
-            throw new Layerr(
-                `Failed updating vault credentials: Source is not unlocked: ${this.id}`
-            );
-        }
-        this._credentials = newCredentials;
-        await this.write();
+    /**
+     * Use the password of pending credentials from now on: the vault has it.
+     * Does nothing if that was done already.
+     */
+    _usePendingCredentials(pending: PendingCredentials) {
+        if (!pending.credentials || !this._pendingCredentials.includes(pending)) return;
+        // Copies the current ones, which can have newer sign-in details
+        const current = this._credentials as Credentials;
+        const credentials = Credentials.fromCredentials(current, getMasterPassword(current.id)!);
+        setMasterPassword(credentials.id, getMasterPassword(pending.credentials.id));
+        this._credentials = credentials;
+        this._dropPendingCredentialsUpTo(pending);
     }
 
     _waitNonPending() {
