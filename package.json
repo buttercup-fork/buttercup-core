@@ -1,6 +1,6 @@
 {
   "name": "@buttercup-fork/core",
-  "version": "8.1.1",
+  "version": "8.2.0",
   "description": "A NodeJS password vault.",
   "type": "module",
   "exports": {
@@ -106,7 +106,7 @@
     "sha.js": "^2.4.12",
     "min-document": "^2.19.2",
     "webdav": {
-      "minimatch": "^11.0.9"
+      "minimatch": "^11.0.11"
     },
     "@buttercup/fetch": "npm:@buttercup-fork/fetch@^0.4.0"
   },

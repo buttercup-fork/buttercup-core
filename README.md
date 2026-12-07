@@ -67,13 +67,13 @@ npm install buttercup@npm:@buttercup-fork/core --save
 ```json
 "overrides": {
   "webdav": {
-    "minimatch": "^11.0.9"
+    "minimatch": "^11.0.11"
   },
   "@buttercup/fetch": "npm:@buttercup-fork/fetch@^0.4.0"
 }
 ```
 
-Without them, `webdav` installs `minimatch` 9 (GHSA-g3hv-75wg-m249, moderate: denial of service through glob patterns, reached only through `webdav`'s `glob` option, which this library does not pass) and upstream's `@buttercup/fetch` 0.2.1, which uses `node-fetch`, instead of the fork's, which uses NodeJS' built-in `fetch`.
+Without them, `webdav` installs `minimatch` 11.0.3 (GHSA-cf2h-pxjq-68xw, high; GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75 and GHSA-3924-r96c-gp9w, lower: slow or memory-heavy glob patterns and a matcher cache problem, reached only through `webdav`'s `glob` option, which this library does not pass) and upstream's `@buttercup/fetch` 0.2.1, which uses `node-fetch`, instead of the fork's, which uses NodeJS' built-in `fetch`.
 
 In a Node environment, for example:
 
